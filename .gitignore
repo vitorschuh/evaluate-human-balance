@@ -3,6 +3,14 @@ spark/jars/*
 !spark/jars/.gitkeep
 # Checkpoints written by streaming sinks
 spark/checkpoints/
-__pycache__/
 .DS_Store
 # NOTE: spark/logs/* is intentionally tracked - the rubric asks for these logs in the submission
+
+# Maven / IDE
+target/
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/

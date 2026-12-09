@@ -12,7 +12,9 @@ Editable source: `docs/architecture/architecture.excalidraw` (spec: `architectur
 ```
 docker-compose.yaml          full stack
 stedi-application/           STEDI application.conf
-src/                         PySpark jobs
+pom.xml                      Maven build (Java 11, Spark 3.3.0)
+src/main/java/...            application code, see "Code structure"
+src/test/java/...            unit tests
 scripts/                     submit.sh, save-spark-logs.sh, reset-checkpoints.sh
 spark/logs/                  evidence (logs)
 screenshots/                 evidence (graph)
@@ -21,7 +23,7 @@ docs/architecture/           diagram (.excalidraw, .spec.json, .png)
 
 ## Run it
 
-Requirements: Docker with Compose v2, and `jq` (optional, to inspect messages).
+Requirements: Docker with Compose v2, JDK 11+ and Maven 3.9+, and `jq` (optional, to inspect messages).
 
 ```bash
 # 1. Start the stack (redis, zookeeper, kafka, kafka-setup, redis-source, stedi, spark, spark-worker-1)
@@ -31,21 +33,43 @@ docker compose ps                  # all Up; kafka-setup ends as Exited (0) afte
 # 2. Generate data: open http://localhost:4567, log in and turn the simulation toggle ON
 #    (30 customers appear immediately; each risk score takes ~4 min)
 
-# 3. Run one job at a time (the worker has only 3 cores). Ctrl+C to stop.
-scripts/submit.sh sparkpyrediskafkastreamtoconsole.py redis-kafka   # Step 1: email | birthYear
-scripts/submit.sh sparkpyeventskafkastreamtoconsole.py eventstream  # Step 2: customer | score
-scripts/submit.sh sparkpykafkajoin.py kafkajoin                     # Step 3: join -> customer-risk
+# 3. Build the jar (runs the unit tests) -> target/human-balance.jar
+mvn package
 
-# 4. Check the join output and the graph (http://localhost:4567)
+# 4. Run one job at a time (the worker has only 3 cores). Ctrl+C to stop.
+scripts/submit.sh redis-birth-year-console redis-kafka   # email | birthYear
+scripts/submit.sh risk-score-console eventstream         # customer | score
+scripts/submit.sh risk-join-kafka kafkajoin              # join -> customer-risk
+
+# 5. Check the join output and the graph (http://localhost:4567)
 docker compose exec -T kafka kafka-console-consumer --bootstrap-server kafka:19092 \
   --topic customer-risk --from-beginning --max-messages 3 --timeout-ms 20000 2>/dev/null | jq .
 
-# 5. Save the cluster logs
+# 6. Save the cluster logs
 scripts/save-spark-logs.sh
 ```
 
 - UIs: STEDI <http://localhost:4567> · Spark master <http://localhost:8080>
 - To rerun the join from scratch: `scripts/reset-checkpoints.sh` first.
+- Settings (topics, brokers, checkpoint dir) come from env vars, see `AppConfig`.
+
+## Code structure
+
+One package per responsibility, all under `src/main/java/com/stedi/humanbalance/`:
+
+| Package | Role |
+|---|---|
+| `App` | Entry point: `App <job>`; builds the session and runs the job until stopped |
+| `config` | `AppConfig`: topics, brokers and checkpoint dir (defaults + env overrides) |
+| `schema` | `Schemas`: JSON schemas of the Redis envelope, Customer and risk event |
+| `source` | `StreamSource` / `KafkaSource`: topic -> stream with a string `value` column |
+| `transform` | Pure `Dataset -> Dataset` steps, one per method (parse, decode, filter, join, payload) |
+| `sink` | `StreamSink` / `ConsoleSink` / `KafkaSink` |
+| `job` | `StreamJob` implementations and `StreamJobFactory`, which wires source + transforms + sink per `JobType` |
+
+Flow of `risk-join-kafka`: `KafkaSource` (2 topics) -> `RedisCustomerTransforms` / `RiskEventTransforms` -> `RiskJoinTransforms` (join + JSON payload) -> `KafkaSink`.
+
+Tests (`mvn test`) cover config, job lookup, the factory, and every transform on small in-memory datasets.
 
 ## Environment fixes
 
@@ -59,6 +83,8 @@ The Udacity workspace did not start as shipped:
 - **Data**: `redis-source` republishes every Redis write, so non-Customer rows are filtered; the JSON uses lowercase `ch`/`incr`/`score` (the starter comments say otherwise).
 
 ## Evidence
+
+Captured with the original PySpark version of the jobs (submitted and approved); the Java refactor keeps the same behavior and output format.
 
 | Rubric item | Where |
 |---|---|

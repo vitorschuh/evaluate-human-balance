@@ -10,7 +10,7 @@
     {"id": "t_redis", "icon": "aws:servers", "label": "redis-server", "col": 4, "row": 0},
     {"id": "t_events", "icon": "aws:servers", "label": "stedi-events", "col": 4, "row": 1},
     {"id": "t_risk", "icon": "aws:servers", "label": "customer-risk", "col": 4, "row": 2},
-    {"id": "job", "icon": "aws:generic-application", "label": "kafkajoin.py", "col": 5, "row": 1}
+    {"id": "job", "icon": "aws:generic-application", "label": "risk-join-kafka", "col": 5, "row": 1}
   ],
   "groups": [
     {"id": "kafka", "type": "generic", "label": "Kafka (topics)", "nodes": ["t_redis", "t_events", "t_risk"], "col": 4, "row": 0},
