@@ -3,23 +3,54 @@
 Run:  scripts/submit.sh sparkpyeventskafkastreamtoconsole.py eventstream
 Rubric: "Outputs a log which contains customer risk information in a console output format"
 """
+
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, to_json, col, unbase64, base64, split, expr, struct
-from pyspark.sql.types import StructField, StructType, StringType, BooleanType, ArrayType, DateType, FloatType
+from pyspark.sql.functions import (
+    from_json,
+    col
+)
 
-# TODO [2.1] StructType for the stedi-events JSON: customer (string), score (float), riskDate (string/date).
-#            The payload is plain JSON - NOT base64 encoded.
+from pyspark.sql.types import (
+    StructField,
+    StructType,
+    StringType,
+    FloatType,
+)
+from textwrap import dedent
 
-# TODO [2.2] Create the SparkSession and set log level to WARN.
+schema_stedi_events = StructType(
+    [
+        StructField("customer", StringType()),
+        StructField("score", FloatType()),
+        StructField("riskDate", StringType()),
+    ]
+)
 
-# TODO [2.3] readStream from Kafka (kafka:19092), topic "stedi-events", startingOffsets "earliest".
+spark_session = SparkSession.builder.appName(
+    "StediEventsKafkaStreamToConsoleApp"
+).getOrCreate()
+spark_session.sparkContext.setLogLevel("WARN")
 
-# TODO [2.4] Cast "value" to STRING.
+streaming_df = (
+    spark_session.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:19092")
+    .option("subscribe", "stedi-events")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# TODO [2.5] from_json with the [2.1] schema -> temp view "CustomerRisk".
+streaming_df = streaming_df.selectExpr("CAST(value AS STRING)")
 
-# TODO [2.6] SQL on the view: select customer, score -> customerRiskStreamingDF.
+streaming_df.withColumn("value", from_json(col("value"), schema_stedi_events)).select(
+    col("value.*")
+).createOrReplaceTempView("CustomerRisk")
 
-# TODO [2.7] writeStream customerRiskStreamingDF to the console, outputMode append, truncate False,
-#            then awaitTermination().
-#            Expected:  | customer | score |   e.g. Spencer.Davis@test.com | 8.0
+spark_session.sql(dedent("""
+    SELECT customer, score FROM CustomerRisk
+    """)).createOrReplaceTempView("customerRiskStreamingDF")
+
+streaming_df = spark_session.sql("SELECT * FROM customerRiskStreamingDF")
+
+streaming_df.writeStream.outputMode("append").format("console").option(
+    "truncate", "false"
+).start().awaitTermination()
