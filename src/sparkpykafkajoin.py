@@ -4,35 +4,139 @@ Run:  scripts/submit.sh sparkpykafkajoin.py kafkajoin
 Rubric (all in THIS file): two streaming sources, JSON + Base64 parsing, join, Kafka JSON sink,
 runs continuously (awaitTermination), no errors in spark/logs/kafkajoin.log.
 """
+
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, to_json, col, unbase64, base64, split, expr, struct
-from pyspark.sql.types import StructField, StructType, StringType, BooleanType, ArrayType, DateType, FloatType
+from pyspark.sql.functions import (
+    from_json,
+    col
+)
+from pyspark.sql.types import (
+    StructField,
+    StructType,
+    StringType,
+    FloatType,
+    ArrayType,
+    BooleanType,
+)
+from textwrap import dedent
 
-# --- Schemas (reuse what you built in steps 1 and 2) ---------------------------------------------
-# TODO [3.1] StructTypes: redis-server envelope, Customer record, stedi-events risk.
+schema_redis_server = StructType(
+    [
+        StructField("key", StringType()),
+        StructField("existType", StringType()),
+        StructField("ch", BooleanType()),
+        StructField("incr", BooleanType()),
+        StructField(
+            "zSetEntries",
+            ArrayType(
+                StructType(
+                    [
+                        StructField("element", StringType()),
+                        StructField("score", FloatType()),
+                    ]
+                )
+            ),
+        ),
+    ]
+)
 
-# --- Spark app -----------------------------------------------------------------------------------
-# TODO [3.2] SparkSession + log level WARN.
+schema_customer = StructType(
+    [
+        StructField("email", StringType()),
+        StructField("birthDay", StringType()),
+    ]
+)
+schema_stedi_events = StructType(
+    [
+        StructField("customer", StringType()),
+        StructField("score", FloatType()),
+        StructField("riskDate", StringType()),
+    ]
+)
 
-# --- Source A: redis-server -> emailAndBirthYearStreamingDF --------------------------------------
-# TODO [3.3] readStream "redis-server" (earliest) -> cast value to string -> from_json -> view RedisSortedSet.
-# TODO [3.4] SQL: zSetEntries[0].element as encodedCustomer -> unbase64 -> customer JSON.
-# TODO [3.5] from_json Customer -> view CustomerRecords -> email, birthDay (not null).
-# TODO [3.6] birthYear = split(birthDay, "-")[0] -> emailAndBirthYearStreamingDF (email, birthYear).
+spark_session = SparkSession.builder.appName("StediKafkaJoinApp").getOrCreate()
+spark_session.sparkContext.setLogLevel("WARN")
 
-# --- Source B: stedi-events -> emailAndRiskScoreStreamingDF --------------------------------------
-# TODO [3.7] readStream "stedi-events" (earliest) -> cast value to string -> from_json -> view CustomerRisk.
-# TODO [3.8] SQL: customer, score -> emailAndRiskScoreStreamingDF (rubric name: emailAndRiskScore).
-#            Hint: rename customer -> email, or join on customer == email.
+spark_session.readStream.format("kafka").option(
+    "kafka.bootstrap.servers", "kafka:19092"
+).option("subscribe", "redis-server").option(
+    "startingOffsets", "earliest"
+).load().selectExpr(
+    "CAST(value AS STRING)"
+).withColumn(
+    "value", from_json(col("value"), schema_redis_server)
+).select(
+    col("value.*")
+).createOrReplaceTempView(
+    "RedisSortedSet"
+)
 
-# --- Join ----------------------------------------------------------------------------------------
-# TODO [3.9] riskScoreByBirthYear = emailAndRiskScore.join(emailAndBirthYear, on=email)
-#            Expected columns: customer, score, email, birthYear.
+spark_session.sql(dedent("""
+    SELECT zSetEntries[0].element AS encodedCustomer
+    FROM RedisSortedSet
+    WHERE zSetEntries[0].element IS NOT NULL
+    """)).createOrReplaceTempView("EncodedCustomerRecords")
 
-# --- Kafka sink ----------------------------------------------------------------------------------
-# TODO [3.10] Build "value" = to_json(struct(customer, score, email, birthYear)) as a string column.
-#             Target JSON: {"customer":"...","score":"28.5","email":"...","birthYear":"1963"}
-# TODO [3.11] writeStream format "kafka": kafka.bootstrap.servers=kafka:19092,
-#             topic = riskTopic from stedi-application/application.conf (customer-risk),
-#             checkpointLocation=/home/workspace/spark/checkpoints/kafkajoin (REQUIRED for the Kafka sink),
-#             outputMode append, then .start().awaitTermination()  <- keeps the app alive (rubric).
+spark_session.sql(dedent("""
+    SELECT CAST(unbase64(encodedCustomer) AS STRING) AS customer
+    FROM EncodedCustomerRecords
+    """)).withColumn(
+    "customer", from_json(col("customer"), schema_customer)
+).select(col("customer.*")).createOrReplaceTempView("CustomerRecords")
+
+spark_session.sql(dedent("""
+    SELECT email, split(birthDay, '-')[0] AS birthYear
+    FROM CustomerRecords
+    WHERE email IS NOT NULL AND birthDay IS NOT NULL
+    """)).createOrReplaceTempView("emailAndBirthYear")
+
+spark_session.readStream.format("kafka").option(
+    "kafka.bootstrap.servers", "kafka:19092"
+).option("subscribe", "stedi-events").option(
+    "startingOffsets", "earliest"
+).load().selectExpr(
+    "CAST(value AS STRING)"
+).withColumn(
+    "value", from_json(col("value"), schema_stedi_events)
+).select(
+    col("value.*")
+).createOrReplaceTempView(
+    "CustomerRisk"
+)
+
+spark_session.sql(dedent("""
+    SELECT customer, score FROM CustomerRisk
+    """)).createOrReplaceTempView("emailAndRiskScore")
+
+spark_session.sql(dedent("""
+    SELECT
+        r.customer,
+        r.score,
+        b.email,
+        b.birthYear
+    FROM emailAndRiskScore r
+    JOIN emailAndBirthYear b
+        ON r.customer = b.email
+    """)).createOrReplaceTempView("riskScoreByBirthYear")
+
+spark_session.sql(dedent("""
+    SELECT to_json(struct(
+        customer,
+        CAST(score AS STRING) AS score,
+        email,
+        birthYear
+    )) AS value
+    FROM riskScoreByBirthYear
+    """)).createOrReplaceTempView("kafkaSinkDF")
+
+spark_session.sql(dedent("""
+    SELECT * FROM kafkaSinkDF
+    """)).writeStream.format("kafka").option(
+    "kafka.bootstrap.servers", "kafka:19092"
+).option(
+    "topic", "customer-risk"
+).option(
+    "checkpointLocation", "/home/workspace/spark/checkpoints/kafkajoin"
+).outputMode(
+    "append"
+).start().awaitTermination()
