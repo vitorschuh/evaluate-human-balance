@@ -3,34 +3,113 @@
 Run:  scripts/submit.sh sparkpyrediskafkastreamtoconsole.py redis-kafka
 Rubric: "Outputs a log which contains customer birth year information in a console output format"
 """
+
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, to_json, col, unbase64, base64, split, expr, struct
-from pyspark.sql.types import StructField, StructType, StringType, BooleanType, ArrayType, DateType, FloatType
+from pyspark.sql.functions import (
+    from_json,
+    col
+)
+from pyspark.sql.types import (
+    StructField,
+    StructType,
+    StringType,
+    BooleanType,
+    ArrayType,
+    FloatType,
+)
+from textwrap import dedent
 
-# TODO [1.1] StructType for the redis-server envelope (key, existType, Ch, Incr, zSetEntries[element, Score]).
-#            Parse only ONE of zSetEntries / zsetEntries (the source emits both).
+schema_envelope = StructType(
+    [
+        StructField("key", StringType()),
+        StructField("existType", StringType()),
+        StructField("ch", BooleanType()),
+        StructField("incr", BooleanType()),
+        StructField(
+            "zSetEntries",
+            ArrayType(
+                StructType(
+                    [
+                        StructField("element", StringType()),
+                        StructField("score", FloatType()),
+                    ]
+                )
+            ),
+        ),
+    ]
+)
 
-# TODO [1.2] StructType for the Customer JSON: customerName, email, phone, birthDay.
+customer_schema = StructType(
+    [
+        StructField("customerName", StringType()),
+        StructField("email", StringType()),
+        StructField("phone", StringType()),
+        StructField("birthDay", StringType()),
+    ]
+)
 
-# TODO [1.3] Create the SparkSession and set log level to WARN.
+spark = SparkSession.builder.appName("RedisKafkaStreamToConsoleApp").getOrCreate()
+spark.sparkContext.setLogLevel("WARN")
 
-# TODO [1.4] readStream from Kafka (kafka:19092), topic "redis-server", startingOffsets "earliest".
+streaming_df = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:19092")
+    .option("subscribe", "redis-server")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# TODO [1.5] Cast "value" to STRING.
+streaming_df = streaming_df.selectExpr("CAST(value AS STRING)")
 
-# TODO [1.6] from_json with the [1.1] schema -> temp view "RedisSortedSet".
+streaming_df.withColumn("value", from_json(col("value"), schema_envelope)).select(
+    col("value.*")
+).createOrReplaceTempView("RedisSortedSet")
 
-# TODO [1.7] SQL on the view: take zSetEntries[0].element as "encodedCustomer".
-#            Not every Redis write is a Customer - drop rows where it is null.
+spark.sql(dedent("""
+    SELECT
+        zSetEntries[0].element AS encodedCustomer
+    FROM
+        RedisSortedSet
+    WHERE
+        1=1
+        AND zSetEntries[0].element IS NOT NULL
+    """)).createOrReplaceTempView("EncodedCustomerRecords")
 
-# TODO [1.8] Base64-decode encodedCustomer -> string column "customer" (unbase64 + cast).
+spark.sql(dedent("""
+    SELECT
+        CAST(unbase64(encodedCustomer) AS STRING) AS customer
+    FROM
+        EncodedCustomerRecords
+    """)).withColumn(
+    "customer", from_json(col("customer"), customer_schema)
+).select(col("customer.*")).createOrReplaceTempView("CustomerRecords")
 
-# TODO [1.9] from_json with the [1.2] schema -> temp view "CustomerRecords".
-#            Select email + birthDay as emailAndBirthDayStreamingDF, keeping only rows where both are not null.
+spark.sql(dedent("""
+    SELECT
+        email,
+        birthDay
+    FROM
+        CustomerRecords
+    WHERE
+        1=1
+        AND email IS NOT NULL
+        AND birthDay IS NOT NULL
+    """)).createOrReplaceTempView("EmailAndBirthDayStreamingDF")
 
-# TODO [1.10] Split birthDay on "-" and keep index 0 as birthYear.
-#             Select email, birthYear -> emailAndBirthYearStreamingDF.
+spark.sql(dedent("""
+    SELECT
+        email,
+        split(birthDay, '-')[0] AS birthYear
+    FROM
+        EmailAndBirthDayStreamingDF
+    """)).createOrReplaceTempView("EmailAndBirthYearStreamingDF")
 
-# TODO [1.11] writeStream emailAndBirthYearStreamingDF to the console, outputMode append, truncate False,
-#             then awaitTermination().
-#             Expected:  | email | birthYear |   e.g. Gail.Spencer@test.com | 1963
+spark.sql(dedent("""
+    SELECT
+        email,
+        birthYear
+    FROM
+        EmailAndBirthYearStreamingDF
+    """)).writeStream.outputMode("append").format("console").option(
+    "truncate", "false"
+).start().awaitTermination()
