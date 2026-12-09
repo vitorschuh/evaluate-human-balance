@@ -1,0 +1,30 @@
+{
+  "provider": "aws",
+  "title": "STEDI Human Balance - Spark Streaming",
+  "subtitle": "Redis + Kafka + Spark Structured Streaming (docker compose)",
+  "nodes": [
+    {"id": "browser", "icon": "aws:client", "label": "Browser (graph)", "col": 0, "row": 0},
+    {"id": "stedi", "icon": "aws:generic-application", "label": "STEDI app :4567", "col": 1, "row": 0},
+    {"id": "redis", "icon": "aws:database", "label": "Redis", "col": 2, "row": 0},
+    {"id": "bridge", "icon": "aws:gear", "label": "redis-source", "col": 3, "row": 0},
+    {"id": "t_redis", "icon": "aws:servers", "label": "redis-server", "col": 4, "row": 0},
+    {"id": "t_events", "icon": "aws:servers", "label": "stedi-events", "col": 4, "row": 1},
+    {"id": "t_risk", "icon": "aws:servers", "label": "customer-risk", "col": 4, "row": 2},
+    {"id": "job", "icon": "aws:generic-application", "label": "kafkajoin.py", "col": 5, "row": 1}
+  ],
+  "groups": [
+    {"id": "kafka", "type": "generic", "label": "Kafka (topics)", "nodes": ["t_redis", "t_events", "t_risk"], "col": 4, "row": 0},
+    {"id": "spark", "type": "generic", "label": "Spark cluster", "nodes": ["job"], "col": 5, "row": 0}
+  ],
+  "edges": [
+    {"from": "browser", "to": "stedi", "label": "toggle simulation"},
+    {"from": "stedi", "to": "redis", "label": "sorted sets"},
+    {"from": "redis", "to": "bridge", "label": "MONITOR"},
+    {"from": "bridge", "to": "t_redis", "label": "Base64 JSON"},
+    {"from": "stedi", "to": "t_events", "label": "risk scores"},
+    {"from": "t_redis", "to": "job", "label": "birthYear"},
+    {"from": "t_events", "to": "job", "label": "score"},
+    {"from": "job", "to": "t_risk", "label": "join by email"},
+    {"from": "t_risk", "to": "stedi", "label": "graph data", "style": "dashed", "back": true}
+  ]
+}
