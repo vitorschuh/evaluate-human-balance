@@ -1,75 +1,123 @@
-# STEDI Human Balance Analytics — Spark Streaming
+# STEDI Human Balance Analytics (Spark Streaming)
 
-Real-time pipeline for the STEDI fall-risk graph (Udacity Data Streaming Nanodegree, course 2 project).
+Real-time pipeline for the STEDI fall-risk graph (Udacity Data Streaming Nanodegree, course 2 capstone).
+Spark reads the birth year (Redis, via Kafka) and the risk score (Kafka), joins them by email and publishes the result to `customer-risk`, which feeds the graph.
 
-```
-STEDI app ──▶ Redis ──▶ redis-source ──▶ Kafka[redis-server] ─┐
-                                                              ├─▶ Spark join ──▶ Kafka[customer-risk] ──▶ STEDI graph
-STEDI app ───────────────────────────▶ Kafka[stedi-events] ───┘
-```
+![Architecture](docs/architecture/architecture.png)
 
-## Setup
-
-```bash
-docker compose up -d          # redis, zookeeper, kafka, kafka-setup, redis-source, stedi, spark, spark-worker-1
-docker compose ps             # all Up (kafka-setup exits 0 after creating the topics)
-```
-
-- STEDI app: <http://localhost:4567> · Spark master UI: <http://localhost:8080>
-- Topics (created by `kafka-setup`): `redis-server`, `stedi-events`, `customer-risk`
-- `docker-compose.yaml` uses public replacements for the original `gcr.io/simulation-images/*` and
-  `bitnami/spark` images, which are no longer pullable. Banking/trucking simulations were dropped (unused here).
-- **Tip:** open STEDI and toggle the simulation ON early. Customers appear immediately, but risk scores
-  take ~4 min each, so data accumulates while you code.
+Editable source: `docs/architecture/architecture.excalidraw` (spec: `architecture.spec.json`).
 
 ## Layout
 
-| Path | What |
-|---|---|
-| `src/` | The three graded PySpark scripts (TODOs to implement) |
-| `src/optional/` | Stand-out scripts (risk score calculation / quality) |
-| `scripts/submit.sh` | `scripts/submit.sh <script.py> [log-name]` → runs on the cluster, tees to `spark/logs/` |
-| `scripts/save-spark-logs.sh` | Dumps master/worker logs and checks the "Successfully registered" line |
-| `spark/logs/` | Log evidence for the rubric |
-| `screenshots/` | Graph screenshots for the rubric |
-| `stedi-application/application.conf` | STEDI config incl. `kafka.riskTopic` |
-
-## Roadmap (implement iteratively — TODOs are numbered inside each file)
-
-- [ ] **Step 0 — Environment**: `docker compose up -d`, toggle the simulation, run `scripts/save-spark-logs.sh`
-- [ ] **Step 1 — `src/sparkpyrediskafkastreamtoconsole.py`** (TODO 1.1–1.11): redis-server → Base64 + JSON → `email | birthYear` on console
-- [ ] **Step 2 — `src/sparkpyeventskafkastreamtoconsole.py`** (TODO 2.1–2.7): stedi-events → JSON → `customer | score` on console
-- [ ] **Step 3 — `src/sparkpykafkajoin.py`** (TODO 3.1–3.11): join + JSON sink to `customer-risk`, runs continuously
-- [ ] **Step 4 — Evidence**: graph updating, ≥ 2 screenshots with different data points, logs saved
-- [ ] **Step 5 — Stand out (optional)**: `src/optional/` risk score from `RapidStepTest` sorted set
-
-## Rubric → where it is satisfied
-
-| Rubric item | Where | Evidence |
-|---|---|---|
-| Worker registers with master | cluster up | `spark/logs/spark-*Worker-1-*.out` contains `Successfully registered with master spark` |
-| App runs on cluster, no errors | `scripts/submit.sh` uses `--master spark://spark:7077` | `spark/logs/kafkajoin.log` has no Python/Java/Scala errors |
-| Continuous output of risk scores | Step 3 | ≥ 2 screenshots in `screenshots/` with different data points |
-| Doesn't exit prematurely | TODO 3.11 | `.awaitTermination()` on the Kafka sink |
-| Consumes `redis-server` / `stedi-events` | TODO 3.3 / 3.7 | streaming DataFrames from Kafka |
-| Parses JSON + Base64 | TODO 3.4–3.5 | `from_json`, `unbase64` |
-| Two distinct DataFrames, joined | TODO 3.6 / 3.8 / 3.9 | `emailAndBirthYear`, `emailAndRiskScore` → `riskScoreByBirthYear` |
-| Sink to Kafka as JSON | TODO 3.10–3.11 | topic from `application.conf`; `{"customer","score","email","birthYear"}` |
-| Console log: risk | Step 2 | `spark/logs/eventstream.log` |
-| Console log: birth year | Step 1 | `spark/logs/redis-kafka.log` |
-
-## Running a step
-
-```bash
-scripts/submit.sh sparkpyrediskafkastreamtoconsole.py redis-kafka
-scripts/submit.sh sparkpyeventskafkastreamtoconsole.py eventstream
-scripts/submit.sh sparkpykafkajoin.py kafkajoin
+```
+docker-compose.yaml          full stack
+stedi-application/           STEDI application.conf
+src/                         PySpark jobs
+scripts/                     submit.sh, save-spark-logs.sh, reset-checkpoints.sh
+spark/logs/                  evidence (logs)
+screenshots/                 evidence (graph)
+docs/architecture/           diagram (.excalidraw, .spec.json, .png)
 ```
 
-Changed the join job? `scripts/reset-checkpoints.sh` before re-running so it reads from `earliest` again.
+## Run it
 
-## Optional: risk score from step tests
+Requirements: Docker with Compose v2, and `jq` (optional, to inspect messages).
 
-Listen to `redis-server`, decode the `RapidStepTest` sorted set, and for each customer's last 4 tests compute
-`(avg(duration of tests 3,4) − avg(duration of tests 1,2)) / 1000` (rounded to 2 decimals; most recent = 1).
-Negative when step time is going down. Compare side by side with the score STEDI emits on `stedi-events`.
+```bash
+# 1. Start the stack (redis, zookeeper, kafka, kafka-setup, redis-source, stedi, spark, spark-worker-1)
+docker compose up -d
+docker compose ps                  # all Up; kafka-setup ends as Exited (0) after creating the topics
+
+# 2. Generate data: open http://localhost:4567, log in and turn the simulation toggle ON
+#    (30 customers appear immediately; each risk score takes ~4 min)
+
+# 3. Run one job at a time (the worker has only 3 cores). Ctrl+C to stop.
+scripts/submit.sh sparkpyrediskafkastreamtoconsole.py redis-kafka   # Step 1: email | birthYear
+scripts/submit.sh sparkpyeventskafkastreamtoconsole.py eventstream  # Step 2: customer | score
+scripts/submit.sh sparkpykafkajoin.py kafkajoin                     # Step 3: join -> customer-risk
+
+# 4. Check the join output and the graph (http://localhost:4567)
+docker compose exec -T kafka kafka-console-consumer --bootstrap-server kafka:19092 \
+  --topic customer-risk --from-beginning --max-messages 3 --timeout-ms 20000 2>/dev/null | jq .
+
+# 5. Save the cluster logs
+scripts/save-spark-logs.sh
+```
+
+- UIs: STEDI <http://localhost:4567> · Spark master <http://localhost:8080>
+- To rerun the join from scratch: `scripts/reset-checkpoints.sh` first.
+
+## Environment fixes
+
+The Udacity workspace did not start as shipped:
+
+- **Dead images** (`gcr.io/simulation-images/*`, `bitnami/spark`): replaced with public ones (`stedi/redis-source:1.0`, `scmurdock/stedi:latest`, `stedi/spark:3.3.0`). Unused banking/trucking simulations removed.
+- **STEDI config pointed to `localhost`**: mounted `stedi-application/application.conf` (Redis `redis:6379`, Kafka `kafka:19092`, `riskTopic=customer-risk`).
+- **Missing topics**: one-shot `kafka-setup` creates `redis-server`, `stedi-events`, `customer-risk`.
+- **Submit scripts** (Bitnami paths, `_` container names, Kafka package 3.0.0): replaced by `scripts/submit.sh`, which also kills the job on `Ctrl+C`.
+- **amd64-only STEDI image**: `platform: linux/amd64` (emulated on Apple Silicon).
+- **Data**: `redis-source` republishes every Redis write, so non-Customer rows are filtered; the JSON uses lowercase `ch`/`incr`/`score` (the starter comments say otherwise).
+
+## Evidence
+
+| Rubric item | Where |
+|---|---|
+| Worker registered with master | `spark/logs/spark-worker.log` and `spark/logs/spark-spark-org.apache.spark.deploy.worker.Worker-1-*.out` (`Successfully registered with master`) |
+| Master log | `spark/logs/spark-master.log` |
+| Console output: birth year | `spark/logs/redis-kafka.log` (Step 1) |
+| Console output: risk score | `spark/logs/eventstream.log` (Step 2) |
+| Join + Kafka sink, no errors | `spark/logs/kafkajoin.log` (Step 3) |
+| Graph with different data points | `screenshots/` |
+
+## Evidence samples
+
+**Graph** (`screenshots/`), two captures with different data points:
+
+![Graph 1](screenshots/capture_1.png)
+![Graph 2](screenshots/capture_2.png)
+
+**Worker registered** (`spark/logs/spark-worker.log`):
+
+```
+spark-worker-1-1  | 26/12/09 01:46:56 INFO Worker: Successfully registered with master spark://c1ec43405162:7077
+```
+
+**Birth year** (`spark/logs/redis-kafka.log`, Step 1):
+
+```
+Batch: 0
++------------------------+---------+
+|email                   |birthYear|
++------------------------+---------+
+|Spencer.Davis@test.com  |1965     |
+|Sean.Jefferson@test.com |1964     |
+|Ashley.Sanchez@test.com |1963     |
+```
+
+**Risk score** (`spark/logs/eventstream.log`, Step 2):
+
+```
+Batch: 0
++------------------------+-----+
+|customer                |score|
++------------------------+-----+
+|Spencer.Davis@test.com  |16.5 |
+|Sean.Jefferson@test.com |-7.5 |
+|Ashley.Sanchez@test.com |-8.0 |
+```
+
+**Join job running on the cluster** (`spark/logs/kafkajoin.log`, Step 3, no errors):
+
+```
+INFO SparkContext: Submitted application: StediKafkaJoinApp
+INFO StandaloneSchedulerBackend: Connected to Spark cluster with app ID app-20261209021319-0002
+INFO StandaloneAppClient$ClientEndpoint: Executor updated: app-20261209021319-0002/0 is now RUNNING
+```
+
+**Join output** (topic `customer-risk`; the Kafka sink prints nothing to the console):
+
+```json
+{"customer":"Suresh.Mitra@test.com","score":"-4.0","email":"Suresh.Mitra@test.com","birthYear":"1958"}
+{"customer":"Neeraj.Hansen@test.com","score":"-3.0","email":"Neeraj.Hansen@test.com","birthYear":"1960"}
+{"customer":"Bobby.Smith@test.com","score":"-2.5","email":"Bobby.Smith@test.com","birthYear":"1950"}
+```
