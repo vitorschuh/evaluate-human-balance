@@ -15,6 +15,13 @@ script="${1:?usage: scripts/submit.sh <script.py> [log-name]}"
 log="${2:-${script%.py}}"
 mkdir -p spark/logs
 
+# Ctrl+C only kills the local `docker compose exec` client; the driver keeps
+# running inside the container and hogs the worker's cores. Kill it explicitly.
+cleanup() {
+  docker compose exec -T spark pkill -f "src/${script}" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
 docker compose exec -T spark /opt/spark/bin/spark-submit \
   --master spark://spark:7077 \
   --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.3.0 \
